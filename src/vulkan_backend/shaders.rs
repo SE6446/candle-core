@@ -51,7 +51,7 @@ pub(crate) fn log_native_fallback(op: &str, err: &Error) {
 pub fn has_unary(name: &'static str) -> bool {
     matches!(
         name,
-        "exp" | "sin" | "cos" | "tan" | "sqrt" | "abs" | "neg" | "ln" | "sqr"
+        "exp" | "sin" | "cos" | "tan" | "sqrt" | "abs" | "neg" | "ln" | "sqr" | "relu" | "gelu" | "silu"
     )
 }
 
@@ -602,6 +602,9 @@ pub fn run_unary(dev: &VulkanDevice, name: &str, inp: &VulkanStorage, n: usize) 
         "neg" => "-x",
         "ln" => "log(x)",
         "sqr" => "x * x",
+        "relu" => "max(x,0.0)",
+        "gelu" => "0.5 * x * (1.0 + tanh(0.7978845608 * x * (1.0 + 0.044715 * x * x)))",
+        "silu" => "x/(1.0 + exp(-x))",
         _ => return Err(Error::Msg(format!("vulkan unary {name} not wired"))),
     };
     let src = GLSL_UNARY.replace("{EXPR}", expr);
