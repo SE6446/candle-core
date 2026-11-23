@@ -168,6 +168,100 @@ void main() {
 }
 "#;
 
+
+const GLSL_CONV2D: &str = r#"
+#version 450
+layout(local_size_x = 256) in;
+// Input  (set 0, binding 0): NCHW contiguous f32
+// Kernel (set 0, binding 1): (c_out, c_in, k_h, k_w) contiguous f32
+// Output (set 0, binding 2): (b, c_out, out_h, out_w) contiguous f32
+layout(set = 0, binding = 0) readonly buffer InBuf  { float inp[]; };
+layout(set = 0, binding = 1) readonly buffer KBuf   { float ker[]; };
+layout(set = 0, binding = 2) buffer OutBuf          { float outp[]; };
+layout(push_constant) uniform PC {
+    uint B; uint C_IN; uint H; uint W;
+    uint C_OUT; uint K_H; uint K_W;
+    uint OUT_H; uint OUT_W;
+    uint STRIDE; uint PADDING; uint DILATION;
+} pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint total = pc.B * pc.C_OUT * pc.OUT_H * pc.OUT_W;
+    if (i >= total) return;
+
+    // Decompose flat index -> (b, oc, oh, ow), NCHW order.
+    uint ow = i % pc.OUT_W;
+    uint oh = (i / pc.OUT_W) % pc.OUT_H;
+    uint oc = (i / (pc.OUT_W * pc.OUT_H)) % pc.C_OUT;
+    uint b  = i / (pc.OUT_W * pc.OUT_H * pc.C_OUT);
+
+    float acc = 0.0;
+    for (uint ic = 0u; ic < pc.C_IN; ic++) {
+        for (uint kh = 0u; kh < pc.K_H; kh++) {
+            // signed math for padding: ih = oh*stride + kh*dilation - padding
+            int ih = int(oh * pc.STRIDE + kh * pc.DILATION) - int(pc.PADDING);
+            if (ih < 0 || ih >= int(pc.H)) continue;
+            for (uint kw = 0u; kw < pc.K_W; kw++) {
+                int iw = int(ow * pc.STRIDE + kw * pc.DILATION) - int(pc.PADDING);
+                if (iw < 0 || iw >= int(pc.W)) continue;
+                float v = inp[((b * pc.C_IN + ic) * pc.H + uint(ih)) * pc.W + uint(iw)];
+                float k = ker[((oc * pc.C_IN + ic) * pc.K_H + kh) * pc.K_W + kw];
+                acc += v * k;
+            }
+        }
+    }
+    outp[i] = acc;
+}
+"#;
+
+const GLSL_CONVTRANSPOSE2D: &str = r#"
+#version 450
+layout(local_size_x = 256) in;
+// Input  (set 0, binding 0): NCHW contiguous f32
+// Kernel (set 0, binding 1): (c_out, c_in, k_h, k_w) contiguous f32
+// Output (set 0, binding 2): (b, c_out, out_h, out_w) contiguous f32
+layout(set = 0, binding = 0) readonly buffer InBuf  { float inp[]; };
+layout(set = 0, binding = 1) readonly buffer KBuf   { float ker[]; };
+layout(set = 0, binding = 2) buffer OutBuf          { float outp[]; };
+layout(push_constant) uniform PC {
+    uint B; uint C_IN; uint H; uint W;
+    uint C_OUT; uint K_H; uint K_W;
+    uint OUT_H; uint OUT_W;
+    uint STRIDE; uint PADDING; uint DILATION;
+} pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint total = pc.B * pc.C_OUT * pc.OUT_H * pc.OUT_W;
+    if (i >= total) return;
+
+    // Decompose flat index -> (b, oc, oh, ow), NCHW order.
+    uint ow = i % pc.OUT_W;
+    uint oh = (i / pc.OUT_W) % pc.OUT_H;
+    uint oc = (i / (pc.OUT_W * pc.OUT_H)) % pc.C_OUT;
+    uint b  = i / (pc.OUT_W * pc.OUT_H * pc.C_OUT);
+
+    // for each output pixel (oh, ow), gather from input positions where
+    // ih * stride + kh * dilation - padding == oh  =>
+    float acc = 0.0;
+    for (uint kh = 0u; kh < pc.K_H; kh++) {
+        int num = int(oh) + int(pc.PADDING) - int(kh * pc.DILATION);
+        if (num < 0 || num % int(pc.STRIDE) != 0) continue;
+        uint ih = uint(num) / pc.STRIDE;
+        // ... same for kw/iw, then accumulate inp[b,ic,ih,iw] * ker[ic,oc,kh,kw]
+        for (uint kw = 0u; kw < pc.K_W; kw ++){
+            int num = int(ow) + int(pc.PADDING) - int(kw * pc.DILATION);
+            if (num < 0 || num % int(pc.STRIDE) != 0) continue;
+            float v = inp[((b * pc.C_IN + ic) * pc.H + uint(ih)) * pc.W + uint(iw)];
+            float k = ker[((oc * pc.C_IN + ic) * pc.K_H + kh) * pc.K_W + kw];
+            acc += v * k;
+        }
+
+    }
+    outp[i] = acc;
+"#;
+
+
+
 /// Reduce the last dimension of a contiguous f32 tensor (one row per thread):
 /// out[r] = sum|max|mean over the row's COLS elements. This is the primitive
 /// softmax and RMSNorm need (max over the row, then sum over the row).
@@ -690,6 +784,66 @@ pub fn run_matmul(
     )?;
     Ok(out)
 }
+
+pub fn run_conv2d(
+    dev: &VulkanDevice,
+    inp: &VulkanStorage,
+    ker: &VulkanStorage,
+    p: &crate::conv::ParamsConv2d,
+) -> Result<VulkanStorage> {
+    let (out_h, out_w) = (p.out_h(), p.out_w());
+    let total = p.b_size * out_h * out_w;
+    let out = unsafe {dev.alloc_buffer(total * 4, crate::DType::F32, total)}?;
+    if total == 0 {return Ok(out);}
+
+    let spirv = glsl_to_spirv(GLSL_CONV2D, "main")?;
+    // 12 u32 fields = 48 bytes of push constants
+    let d = Dispatch::new(dev, &spirv, 3, 48)?;
+    let push = [
+        p.b_size, p.c_in, p.i_h, p.i_w,
+        p.c_out, p.k_h, p.k_w,
+        out_h, out_w,
+        p.stride, p.padding, p.dilation,
+    ].iter()
+    .flat_map(|v| (*v as u32).to_le_bytes())
+    .collect::<Vec<u8>>();
+
+    let groups = ((total as u32) + ELEM_WORKGROUP - 1)/ ELEM_WORKGROUP;
+    d.run(dev, &[inp.buffer, ker.buffer, out.buffer], (256,1,1), (groups, 1, 1),
+    &push)?;
+    Ok(out);
+
+
+}
+
+pub fn run_conv_transpose2d(
+    dev: &VulkanDevice,
+    inp: &VulkanStorage,
+    ker: &VulkanStorage,
+    p: &crate::conv::ParamsConvTranspose2D,
+) -> Result<VulkanStorage> {
+    let (out_h, out_w) = (p.out_h(), p.out_w());
+    let total = p.b_size * out_h * out_w;
+    let out = unsafe {dev.alloc_buffer(total * 4, crate::DType::F32, total)};
+    if total == 0 {return Ok(out)}
+
+    let spirv = glsl_to_spirv(GLSL_CONVTRANSPOSE2D, "main")?;
+    let d = Dispatch::new(dev, &spirv, 3, 48);
+    let push = [
+        p.b_size, p.c_in, p.i_h, p.i_w,
+        p.c_out, p.k_h, p.k_w,
+        out_h, out_w,
+        p.stride, p.padding, p.dilation
+    ].iter()
+    .flat_map(|v| (*v as u32).to_le_bytes())
+    .collect::<Vec<u8>>();
+    let groups = ((total as u32) + ELEM_WORKGROUP - 1)/ ELEM_WORKGROUP;
+    d.run(dev, &[inp.buffer, ker.buffer, out.buffer], (256,1,1), (groups, 1, 1),
+    &push)?;
+    Ok(out);
+}
+
+
 /// Reduce the last dimension of a contiguous f32 tensor `x` shaped `(rows, cols)`
 /// into a `(rows,)` output. `op` selects sum / max / mean.
 pub fn run_reduce_last_dim(

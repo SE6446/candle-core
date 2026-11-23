@@ -680,6 +680,20 @@ impl BackendStorage for VulkanStorage {
         kernel_l: &Layout,
         params: &crate::conv::ParamsConv2D,
     ) -> Result<Self> {
+        if shaders::native_enabled()
+            && self.dtype == DType::F32
+            && kernel.dtype == DType::F32
+            && native_ok(l, self.numel)          // contiguous, offset 0
+            && native_ok(kernel_l, kernel.numel) // kernel contiguous too
+            {
+                match shaders::run_conv2d(&self.device, self, kernel, params){
+                    Ok(out) => {
+                        shaders::note_native_exec();
+                        return Ok(out);
+                    }
+                    Err(e) => shaders::log_native_fallback("conv3d", &e),
+                }
+            }
         let inp = self.to_cpu_storage()?;
         let kernel = kernel.to_cpu_storage()?;
         let out = inp.conv2d(l, &kernel, kernel_l, params)?;
@@ -693,6 +707,21 @@ impl BackendStorage for VulkanStorage {
         kernel_l: &Layout,
         params: &crate::conv::ParamsConvTranspose2D,
     ) -> Result<Self> {
+        if shaders::native_enabled()
+            && self.dtype == DType::F32
+            && kernel.dtype == DType::F32
+            && native_ok(l, self.numel)          // contiguous, offset 0
+            && native_ok(kernel_l, kernel.numel) // kernel contiguous too
+            {
+                match shaders::run_conv_transpose2d(&self.device, self, kernel, params){
+                    Ok(out) => {
+                        shaders::note_native_exec();
+                        return Ok(out);
+                    }
+                    Err(out) => shaders::log_native_fallback("conv3d", &e),
+                }
+                
+            }
         let inp = self.to_cpu_storage()?;
         let kernel = kernel.to_cpu_storage()?;
         let out = inp.conv_transpose2d(l, &kernel, kernel_l, params)?;
