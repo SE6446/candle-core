@@ -11,8 +11,8 @@
 //! fallback and these kernels only run when explicitly enabled on Vulkan
 //! hardware.
 
-use crate::{Error, Result};
 use super::{VulkanDevice, VulkanStorage};
+use crate::{Error, Result};
 use ash::vk;
 
 // ---------------------------------------------------------------------------
@@ -21,7 +21,9 @@ use ash::vk;
 static NATIVE_EXEC: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn env_flag() -> bool {
-    std::env::var("JOSHUA_VULKAN_NATIVE").map(|v| v == "1").unwrap_or(false)
+    std::env::var("JOSHUA_VULKAN_NATIVE")
+        .map(|v| v == "1")
+        .unwrap_or(false)
 }
 
 /// Whether native Vulkan kernels are enabled (`JOSHUA_VULKAN_NATIVE=1`).
@@ -42,7 +44,10 @@ pub(crate) fn note_native_exec() {
 /// `JOSHUA_VULKAN_DEBUG=1`. Silent fallback hides device loss / misconfiguration,
 /// so this gives production runs an opt-in diagnostic.
 pub(crate) fn log_native_fallback(op: &str, err: &Error) {
-    if std::env::var("JOSHUA_VULKAN_DEBUG").map(|v| v == "1").unwrap_or(false) {
+    if std::env::var("JOSHUA_VULKAN_DEBUG")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+    {
         eprintln!("vulkan: {op} fell back to CPU: {err}");
     }
 }
@@ -51,7 +56,18 @@ pub(crate) fn log_native_fallback(op: &str, err: &Error) {
 pub fn has_unary(name: &'static str) -> bool {
     matches!(
         name,
-        "exp" | "sin" | "cos" | "tan" | "sqrt" | "abs" | "neg" | "ln" | "sqr" | "relu" | "gelu" | "silu"
+        "exp"
+            | "sin"
+            | "cos"
+            | "tan"
+            | "sqrt"
+            | "abs"
+            | "neg"
+            | "ln"
+            | "sqr"
+            | "relu"
+            | "gelu"
+            | "silu"
     )
 }
 
@@ -168,6 +184,37 @@ void main() {
 }
 "#;
 
+const GLSL_CONV1D: &str = r#"
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer InBuf { float inp[]; };
+layout(set = 0, binding = 1) readonly buffer KBuff { float ker[]; };
+layout(set = 0, binding = 2) buffer OutBuf         { float outp[]; };
+layout(push_constant) uniform PC {
+    uint B; uint L_IN; uint C_IN;
+    uint C_OUT; uint K_SIZE;0
+    uint PADDING; uint PADDING; uint DILATION;
+} pc;
+void main() {
+
+}
+"#;
+
+const GLSL_CONVTRANSPOSE1D: &str = r#"
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer InBuf { float inp[]; };
+layout(set = 0, binding = 1) readonly buffer KBuff { float ker[]; };
+layout(set = 0, binding = 2) buffer OutBuf         { float outp[]; };
+layout(push_constant) uniform PC {
+    uint B; uint L_IN; uint C_IN;
+    uint C_OUT; uint K_SIZE;0
+    uint PADDING; uint PADDING; uint DILATION;
+} pc;
+void main() {
+
+}
+"#;
 
 const GLSL_CONV2D: &str = r#"
 #version 450
@@ -243,24 +290,26 @@ void main() {
     // for each output pixel (oh, ow), gather from input positions where
     // ih * stride + kh * dilation - padding == oh  =>
     float acc = 0.0;
-    for (uint kh = 0u; kh < pc.K_H; kh++) {
-        int num = int(oh) + int(pc.PADDING) - int(kh * pc.DILATION);
-        if (num < 0 || num % int(pc.STRIDE) != 0) continue;
-        uint ih = uint(num) / pc.STRIDE;
-        // ... same for kw/iw, then accumulate inp[b,ic,ih,iw] * ker[ic,oc,kh,kw]
-        for (uint kw = 0u; kw < pc.K_W; kw ++){
-            int num = int(ow) + int(pc.PADDING) - int(kw * pc.DILATION);
+    for (uint ic = 0u; ic < pc.C_IN; ic++){
+        for (uint kh = 0u; kh < pc.K_H; kh++) {
+            int num = int(oh) + int(pc.PADDING) - int(kh * pc.DILATION);
             if (num < 0 || num % int(pc.STRIDE) != 0) continue;
-            float v = inp[((b * pc.C_IN + ic) * pc.H + uint(ih)) * pc.W + uint(iw)];
-            float k = ker[((oc * pc.C_IN + ic) * pc.K_H + kh) * pc.K_W + kw];
-            acc += v * k;
+            uint ih = uint(num) / pc.STRIDE;
+            if (ih >= pc.H) continue;
+            // ... same for kw/iw, then accumulate inp[b,ic,ih,iw] * ker[ic,oc,kh,kw]
+            for (uint kw = 0u; kw < pc.K_W; kw ++){
+                int num = int(ow) + int(pc.PADDING) - int(kw * pc.DILATION);
+                if (num < 0 || num % int(pc.STRIDE) != 0) continue;
+                uint iw = uint(num) / pc.STRIDE
+                if (iw >= pc.W) continue;
+                float v = inp[((b * pc.C_IN + ic) * pc.H + uint(ih)) * pc.W + uint(iw)];
+                float k = ker[((oc * pc.C_IN + ic) * pc.K_H + kh) * pc.K_W + kw];
+                acc += v * k;
+            }
         }
-
     }
     outp[i] = acc;
 "#;
-
-
 
 /// Reduce the last dimension of a contiguous f32 tensor (one row per thread):
 /// out[r] = sum|max|mean over the row's COLS elements. This is the primitive
@@ -359,7 +408,11 @@ impl Dispatch {
         let sm_ci = vk::ShaderModuleCreateInfo::default().code(spirv);
         let shader_module = match unsafe { ash_dev.create_shader_module(&sm_ci, None) } {
             Ok(m) => m,
-            Err(e) => return Err(Error::Msg(format!("vulkan create_shader_module failed: {e:?}"))),
+            Err(e) => {
+                return Err(Error::Msg(format!(
+                    "vulkan create_shader_module failed: {e:?}"
+                )))
+            }
         };
         // On any later failure we must unwind every handle we already created.
         macro_rules! cleanup_and_fail {
@@ -598,7 +651,11 @@ impl Dispatch {
         let _guard = unsafe { dev.with_queue_lock() };
         let submit_cmds = [cmd];
         let submit = vk::SubmitInfo::default().command_buffers(&submit_cmds);
-        unsafe { ash_dev.queue_submit(dev.queue(), &[submit], vk::Fence::null()).map_err(|e| Error::Msg(format!("vulkan queue_submit failed: {e:?}")))? };
+        unsafe {
+            ash_dev
+                .queue_submit(dev.queue(), &[submit], vk::Fence::null())
+                .map_err(|e| Error::Msg(format!("vulkan queue_submit failed: {e:?}")))?
+        };
         unsafe { ash_dev.queue_wait_idle(dev.queue()) }
             .map_err(|e| Error::Msg(format!("vulkan queue_wait_idle failed: {e:?}")))?;
         Ok(())
@@ -609,10 +666,13 @@ impl Drop for Dispatch {
     fn drop(&mut self) {
         unsafe {
             self.device.destroy_command_pool(self._command_pool, None);
-            self.device.destroy_descriptor_pool(self._descriptor_pool, None);
-            self.device.destroy_descriptor_set_layout(self._descriptor_set_layout, None);
+            self.device
+                .destroy_descriptor_pool(self._descriptor_pool, None);
+            self.device
+                .destroy_descriptor_set_layout(self._descriptor_set_layout, None);
             self.device.destroy_pipeline(self.pipeline, None);
-            self.device.destroy_pipeline_layout(self._pipeline_layout, None);
+            self.device
+                .destroy_pipeline_layout(self._pipeline_layout, None);
             self.device.destroy_shader_module(self._shader_module, None);
         }
     }
@@ -639,7 +699,13 @@ fn dispatch_1buf(
     }
     let d = Dispatch::new(dev, spirv, 2, push_size)?;
     let groups = ((n as u32) + ELEM_WORKGROUP - 1) / ELEM_WORKGROUP;
-    d.run(dev, &[inp.buffer, out.buffer], (ELEM_WORKGROUP, 1, 1), (groups, 1, 1), push)
+    d.run(
+        dev,
+        &[inp.buffer, out.buffer],
+        (ELEM_WORKGROUP, 1, 1),
+        (groups, 1, 1),
+        push,
+    )
 }
 
 fn dispatch_2buf(
@@ -685,7 +751,12 @@ pub fn run_affine(
 }
 
 /// out[i] = op(inp[i]).  Push layout `{uint N}`.
-pub fn run_unary(dev: &VulkanDevice, name: &str, inp: &VulkanStorage, n: usize) -> Result<VulkanStorage> {
+pub fn run_unary(
+    dev: &VulkanDevice,
+    name: &str,
+    inp: &VulkanStorage,
+    n: usize,
+) -> Result<VulkanStorage> {
     let expr = match name {
         "exp" => "exp(x)",
         "sin" => "sin(x)",
@@ -749,22 +820,13 @@ pub fn run_matmul(
     bo: usize,
 ) -> Result<VulkanStorage> {
     let spirv = glsl_to_spirv(GLSL_MATMUL, "main")?;
-    let out = unsafe {
-        dev.alloc_buffer(m * n * batch * 4, crate::DType::F32, m * n * batch)
-    }?;
+    let out = unsafe { dev.alloc_buffer(m * n * batch * 4, crate::DType::F32, m * n * batch) }?;
     if m == 0 || n == 0 || k == 0 || batch == 0 {
         return Ok(out); // no work; buffer is empty/valid
     }
     let d = Dispatch::new(dev, &spirv, 3, 32)?;
     let push = [
-        m as u32,
-        n as u32,
-        k as u32,
-        bsk as u32,
-        bsn as u32,
-        ba as u32,
-        bb as u32,
-        bo as u32,
+        m as u32, n as u32, k as u32, bsk as u32, bsn as u32, ba as u32, bb as u32, bo as u32,
     ]
     .iter()
     .flat_map(|v| v.to_le_bytes())
@@ -793,27 +855,31 @@ pub fn run_conv2d(
 ) -> Result<VulkanStorage> {
     let (out_h, out_w) = (p.out_h(), p.out_w());
     let total = p.b_size * out_h * out_w;
-    let out = unsafe {dev.alloc_buffer(total * 4, crate::DType::F32, total)}?;
-    if total == 0 {return Ok(out);}
+    let out = unsafe { dev.alloc_buffer(total * 4, crate::DType::F32, total) }?;
+    if total == 0 {
+        return Ok(out);
+    }
 
     let spirv = glsl_to_spirv(GLSL_CONV2D, "main")?;
     // 12 u32 fields = 48 bytes of push constants
     let d = Dispatch::new(dev, &spirv, 3, 48)?;
     let push = [
-        p.b_size, p.c_in, p.i_h, p.i_w,
-        p.c_out, p.k_h, p.k_w,
-        out_h, out_w,
-        p.stride, p.padding, p.dilation,
-    ].iter()
+        p.b_size, p.c_in, p.i_h, p.i_w, p.c_out, p.k_h, p.k_w, out_h, out_w, p.stride, p.padding,
+        p.dilation,
+    ]
+    .iter()
     .flat_map(|v| (*v as u32).to_le_bytes())
     .collect::<Vec<u8>>();
 
-    let groups = ((total as u32) + ELEM_WORKGROUP - 1)/ ELEM_WORKGROUP;
-    d.run(dev, &[inp.buffer, ker.buffer, out.buffer], (256,1,1), (groups, 1, 1),
-    &push)?;
+    let groups = ((total as u32) + ELEM_WORKGROUP - 1) / ELEM_WORKGROUP;
+    d.run(
+        dev,
+        &[inp.buffer, ker.buffer, out.buffer],
+        (256, 1, 1),
+        (groups, 1, 1),
+        &push,
+    )?;
     Ok(out);
-
-
 }
 
 pub fn run_conv_transpose2d(
@@ -824,25 +890,30 @@ pub fn run_conv_transpose2d(
 ) -> Result<VulkanStorage> {
     let (out_h, out_w) = (p.out_h(), p.out_w());
     let total = p.b_size * out_h * out_w;
-    let out = unsafe {dev.alloc_buffer(total * 4, crate::DType::F32, total)};
-    if total == 0 {return Ok(out)}
+    let out = unsafe { dev.alloc_buffer(total * 4, crate::DType::F32, total) };
+    if total == 0 {
+        return Ok(out);
+    }
 
     let spirv = glsl_to_spirv(GLSL_CONVTRANSPOSE2D, "main")?;
     let d = Dispatch::new(dev, &spirv, 3, 48);
     let push = [
-        p.b_size, p.c_in, p.i_h, p.i_w,
-        p.c_out, p.k_h, p.k_w,
-        out_h, out_w,
-        p.stride, p.padding, p.dilation
-    ].iter()
+        p.b_size, p.c_in, p.i_h, p.i_w, p.c_out, p.k_h, p.k_w, out_h, out_w, p.stride, p.padding,
+        p.dilation,
+    ]
+    .iter()
     .flat_map(|v| (*v as u32).to_le_bytes())
     .collect::<Vec<u8>>();
-    let groups = ((total as u32) + ELEM_WORKGROUP - 1)/ ELEM_WORKGROUP;
-    d.run(dev, &[inp.buffer, ker.buffer, out.buffer], (256,1,1), (groups, 1, 1),
-    &push)?;
+    let groups = ((total as u32) + ELEM_WORKGROUP - 1) / ELEM_WORKGROUP;
+    d.run(
+        dev,
+        &[inp.buffer, ker.buffer, out.buffer],
+        (256, 1, 1),
+        (groups, 1, 1),
+        &push,
+    )?;
     Ok(out);
 }
-
 
 /// Reduce the last dimension of a contiguous f32 tensor `x` shaped `(rows, cols)`
 /// into a `(rows,)` output. `op` selects sum / max / mean.
