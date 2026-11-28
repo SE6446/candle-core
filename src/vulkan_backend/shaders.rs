@@ -893,15 +893,16 @@ pub fn run_conv1d(
     dev: &VulkanDevice,
     inp: &VulkanStorage,
     ker: &VulkanStorage,
-    p: &crate::conv::ParamsConv1d,
+    p: &crate::conv::ParamsConv1D,
 ) -> Result<VulkanStorage> {
-    let total = p.b_size * out_h * out_w;
+    let l_out = p.l_out();
+    let total = p.b_size * l_out;
     let out = unsafe { dev.alloc_buffer(total * 4, crate::DType::F32, total) }?;
     if total == 0 {
         return Ok(out);
     }
 
-    let spirv = glsl_to_spriv(GLSL_CONV1D, "main")?;
+    let spirv = glsl_to_spirv(GLSL_CONV1D, "main")?;
     let d = Dispatch::new(dev, &spirv, 3, 48)?;
     let push = [
         p.b_size, p.l_in, p.c_in, p.c_in, p.k_size, p.padding, p.stride, p.dilation,
@@ -918,7 +919,7 @@ pub fn run_conv1d(
         (groups, 1, 1),
         &push,
     )?;
-    Ok(out);
+    Ok(out)
 }
 
 pub fn run_convtranspose1d(
@@ -927,13 +928,14 @@ pub fn run_convtranspose1d(
     ker: &VulkanStorage,
     p: &crate::conv::ParamsConvTranspose1D,
 ) -> Result<VulkanStorage> {
-    let total = p.b_size * out_h * out_w;
+    let l_out = p.l_out();
+    let total = p.b_size * l_out;
     let out = unsafe { dev.alloc_buffer(total * 4, crate::DType::F32, total) }?;
     if total == 0 {
         return Ok(out);
     }
 
-    let spirv = glsl_to_spriv(GLSL_CONVTRANSPOSE1D, "main")?;
+    let spirv = glsl_to_spirv(GLSL_CONVTRANSPOSE1D, "main")?;
     let d = Dispatch::new(dev, &spirv, 3, 48)?;
     let push = [
         p.b_size, p.l_in, p.c_in, p.c_in, p.k_size, p.padding, p.stride, p.dilation,
@@ -950,14 +952,14 @@ pub fn run_convtranspose1d(
         (groups, 1, 1),
         &push,
     )?;
-    Ok(out);
+    Ok(out)
 }
 
 pub fn run_conv2d(
     dev: &VulkanDevice,
     inp: &VulkanStorage,
     ker: &VulkanStorage,
-    p: &crate::conv::ParamsConv2d,
+    p: &crate::conv::ParamsConv2D,
 ) -> Result<VulkanStorage> {
     let (out_h, out_w) = (p.out_h(), p.out_w());
     let total = p.b_size * out_h * out_w;
@@ -985,7 +987,7 @@ pub fn run_conv2d(
         (groups, 1, 1),
         &push,
     )?;
-    Ok(out);
+    Ok(out)
 }
 
 pub fn run_conv_transpose2d(
@@ -996,13 +998,13 @@ pub fn run_conv_transpose2d(
 ) -> Result<VulkanStorage> {
     let (out_h, out_w) = (p.out_h(), p.out_w());
     let total = p.b_size * out_h * out_w;
-    let out = unsafe { dev.alloc_buffer(total * 4, crate::DType::F32, total) };
+    let out = unsafe { dev.alloc_buffer(total * 4, crate::DType::F32, total) }?;
     if total == 0 {
         return Ok(out);
     }
 
     let spirv = glsl_to_spirv(GLSL_CONVTRANSPOSE2D, "main")?;
-    let d = Dispatch::new(dev, &spirv, 3, 48);
+    let d = Dispatch::new(dev, &spirv, 3, 48)?;
     let push = [
         p.b_size, p.c_in, p.i_h, p.i_w, p.c_out, p.k_h, p.k_w, out_h, out_w, p.stride, p.padding,
         p.dilation,
@@ -1018,7 +1020,7 @@ pub fn run_conv_transpose2d(
         (groups, 1, 1),
         &push,
     )?;
-    Ok(out);
+    Ok(out)
 }
 
 /// Reduce the last dimension of a contiguous f32 tensor `x` shaped `(rows, cols)`

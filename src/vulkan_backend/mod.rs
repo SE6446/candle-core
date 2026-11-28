@@ -768,7 +768,7 @@ impl BackendStorage for VulkanStorage {
                     shaders::note_native_exec();
                     return Ok(out);
                 }
-                Err(out) => shaders::log_native_fallback("convtranspose2d", &e),
+                Err(e) => shaders::log_native_fallback("convtranspose2d", &e),
             }
         }
         let inp = self.to_cpu_storage()?;

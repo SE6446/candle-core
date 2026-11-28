@@ -10,7 +10,8 @@
 //!
 //! Defaults to a 1024x1024x1024 matmul (a size that runs reliably on iGPUs;
 //! very large single-dispatches such as 4096^3 can trip a compute-shader
-//! watchdog / device-lost) and a 1M-element affine, each over 50 iters.
+//! watchdog / device-lost), a 1M-element affine, a grouped-size conv1d, and
+//! a conv2d, each over 50 iters.
 
 use candle_core::{Device, Tensor};
 
@@ -75,6 +76,66 @@ fn main() -> anyhow::Result<()> {
         "affine 1M: {:.3} ms/iter, {:.2} G elem/s",
         el * 1e3,
         (1_048_576.0 / el) / 1e9
+    );
+
+    // ---- Conv1d: (b, c_in, l) * (c_out, c_in, k), padding=1, stride=1 ----
+    // Modest spatial size so a single dispatch stays inside iGPU watchdog limits.
+    let (b1, c_in1, l_in, c_out1, k1) = (1usize, 32, 1024, 32, 3);
+    let inp1_v: Vec<f32> = (0..b1 * c_in1 * l_in)
+        .map(|i| ((i % 19) as f32 - 9.0) * 0.1)
+        .collect();
+    let w1_v: Vec<f32> = (0..c_out1 * c_in1 * k1)
+        .map(|i| ((i % 11) as f32 - 5.0) * 0.05)
+        .collect();
+    let inp1 = Tensor::from_vec(inp1_v, (b1, c_in1, l_in), &dev)?;
+    let w1 = Tensor::from_vec(w1_v, (c_out1, c_in1, k1), &dev)?;
+    let _ = inp1.conv1d(&w1, 1, 1, 1, 1)?;
+    let start = std::time::Instant::now();
+    for _ in 0..iters {
+        let y = inp1.conv1d(&w1, 1, 1, 1, 1)?;
+        candle_core::Device::synchronize(&dev)?;
+        drop(y);
+    }
+    let el = start.elapsed().as_secs_f64() / iters as f64;
+    // padding=1, stride=1, dilation=1, k=3 => l_out == l_in.
+    let l_out = l_in;
+    let conv1_flops = 2.0 * b1 as f64 * c_out1 as f64 * l_out as f64 * c_in1 as f64 * k1 as f64;
+    println!(
+        "conv1d {b1}x{c_in1}x{l_in} k={k1} -> {c_out1}: {:.3} ms/iter, {:.2} GFLOPS",
+        el * 1e3,
+        conv1_flops / el / 1e9
+    );
+
+    // ---- Conv2d: (b, c_in, h, w) * (c_out, c_in, kh, kw) ----
+    let (b2, c_in2, h, w, c_out2, kh, kw) = (1usize, 16, 64, 64, 16, 3, 3);
+    let inp2_v: Vec<f32> = (0..b2 * c_in2 * h * w)
+        .map(|i| ((i % 23) as f32 - 11.0) * 0.1)
+        .collect();
+    let w2_v: Vec<f32> = (0..c_out2 * c_in2 * kh * kw)
+        .map(|i| ((i % 7) as f32 - 3.0) * 0.05)
+        .collect();
+    let inp2 = Tensor::from_vec(inp2_v, (b2, c_in2, h, w), &dev)?;
+    let w2 = Tensor::from_vec(w2_v, (c_out2, c_in2, kh, kw), &dev)?;
+    let _ = inp2.conv2d(&w2, 1, 1, 1, 1)?;
+    let start = std::time::Instant::now();
+    for _ in 0..iters {
+        let y = inp2.conv2d(&w2, 1, 1, 1, 1)?;
+        candle_core::Device::synchronize(&dev)?;
+        drop(y);
+    }
+    let el = start.elapsed().as_secs_f64() / iters as f64;
+    let conv2_flops = 2.0
+        * b2 as f64
+        * c_out2 as f64
+        * h as f64
+        * w as f64
+        * c_in2 as f64
+        * kh as f64
+        * kw as f64;
+    println!(
+        "conv2d {b2}x{c_in2}x{h}x{w} k={kh}x{kw} -> {c_out2}: {:.3} ms/iter, {:.2} GFLOPS",
+        el * 1e3,
+        conv2_flops / el / 1e9
     );
 
     Ok(())
