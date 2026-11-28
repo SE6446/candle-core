@@ -191,12 +191,33 @@ layout(set = 0, binding = 0) readonly buffer InBuf { float inp[]; };
 layout(set = 0, binding = 1) readonly buffer KBuff { float ker[]; };
 layout(set = 0, binding = 2) buffer OutBuf         { float outp[]; };
 layout(push_constant) uniform PC {
-    uint B; uint L_IN; uint C_IN;
-    uint C_OUT; uint K_SIZE;0
+    uint B; uint L_in; uint C_IN;
+    uint C_OUT; uint K_SIZE;
     uint PADDING; uint PADDING; uint DILATION;
 } pc;
 void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint L = (pc.L_in + 2u * pc.PADDING - pc.DILATION * (pc.K_SIZE - 1u)-1u)/pc.STRIDE + 1u;
+    uint total = pc.B * pc.C_OUT;
+    if (i >= total) return;
 
+    uint oc = i % pc.C_OUT;
+    uint ol = (idx / pc.C_OUT) % L;
+    uint b  = idx/(pc.C_OUT * L);
+
+    float acc = 0.0;
+    for (uint c_in = 0u; c_in < pc.C_IN; ++c_in) {
+        for (uint k = 0u; k < pc.K_SIZE; ++k) {
+            int l_in = int(ol * pc.STRIDE + k * pc.DILATION) - int(pc.PADDING);
+            if (l_in < 0 || l_in >= int(pc.L_in)) continue;
+
+            float x = inp[(b * pc.L_in + uint(l_in)) * pc.C_IN + c_in];
+            float w = ker[(oc * pc.C_IN + c_in) * pc.K_SIZE + k];
+            acc += x * w;
+
+        }
+    }
+    outp[i] = acc;
 }
 "#;
 
@@ -207,12 +228,33 @@ layout(set = 0, binding = 0) readonly buffer InBuf { float inp[]; };
 layout(set = 0, binding = 1) readonly buffer KBuff { float ker[]; };
 layout(set = 0, binding = 2) buffer OutBuf         { float outp[]; };
 layout(push_constant) uniform PC {
-    uint B; uint L_IN; uint C_IN;
-    uint C_OUT; uint K_SIZE;0
+    uint B; uint L_in; uint C_IN;
+    uint C_OUT; uint K_SIZE;
     uint PADDING; uint PADDING; uint DILATION;
 } pc;
 void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint L = (pc.L_in + 2u * pc.PADDING - pc.DILATION * (pc.K_SIZE - 1u)-1u)/pc.STRIDE + 1u;
+    uint total = pc.B * pc.C_OUT;
+    if (i >= total) return;
 
+    uint oc = i % pc.C_OUT;
+    uint ol = (i / pc.C_OUT) % L;
+    uint b  = i/(pc.C_OUT * L);
+
+    float acc = 0.0;
+    for (uint c_in = 0u; c_in < pc.C_IN; ++c_in) {
+        for (uint k = 0u; k < pc.K_SIZE; ++k) {
+            int num = int(ol) - int(pc.PADDING) + int(k * pc.DILATION);
+            if (num < 0 || num % int(pc.STRIDE) != 0) continue;
+            uint l_in = uint(num) / pc.STRIDE;
+
+            float x = inp[(b * pc.L_in + uint(l_in)) * pc.C_IN + c_in];
+            float w = ker[(oc * pc.C_IN + c_in) * pc.K_SIZE + k];
+            acc += x * w;
+        }
+    }
+    outp[i] = acc
 }
 "#;
 
@@ -309,7 +351,7 @@ void main() {
         }
     }
     outp[i] = acc;
-"#;
+}"#;
 
 /// Reduce the last dimension of a contiguous f32 tensor (one row per thread):
 /// out[r] = sum|max|mean over the row's COLS elements. This is the primitive
