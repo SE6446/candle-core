@@ -17,10 +17,10 @@
 
 pub mod shaders;
 
-use ash::vk;
 use crate::backend::{BackendDevice, BackendStorage};
 use crate::op::{BinaryOpT, CmpOp, ReduceOp, UnaryOpT};
 use crate::{CpuStorage, DType, Error, Layout, Result, Shape};
+use ash::vk;
 
 /// The `DeviceLocation::Vulkan` variant carries a `gpu_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,7 +85,9 @@ impl Clone for VulkanDevice {
 
 impl std::fmt::Debug for VulkanDevice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VulkanDevice").field("gpu_id", &self.gpu_id).finish()
+        f.debug_struct("VulkanDevice")
+            .field("gpu_id", &self.gpu_id)
+            .finish()
     }
 }
 
@@ -112,9 +114,7 @@ fn init_vulkan(gpu_id: usize) -> Result<VulkanDevice> {
     let instance = match unsafe { entry.create_instance(&create_info, None) } {
         Ok(i) => i,
         Err(e) => {
-            return Err(Error::Msg(format!(
-                "vulkan: create_instance failed: {e:?}"
-            )));
+            return Err(Error::Msg(format!("vulkan: create_instance failed: {e:?}")));
         }
     };
 
@@ -171,7 +171,8 @@ fn init_vulkan(gpu_id: usize) -> Result<VulkanDevice> {
     let queue_create_infos = [vk::DeviceQueueCreateInfo::default()
         .queue_family_index(queue_family)
         .queue_priorities(&queue_priorities)];
-    let device_create_info = vk::DeviceCreateInfo::default().queue_create_infos(&queue_create_infos);
+    let device_create_info =
+        vk::DeviceCreateInfo::default().queue_create_infos(&queue_create_infos);
     let device = match unsafe { instance.create_device(physical, &device_create_info, None) } {
         Ok(d) => d,
         Err(e) => {
@@ -189,8 +190,11 @@ fn init_vulkan(gpu_id: usize) -> Result<VulkanDevice> {
     // least one such type exists (the unified-memory fast path we rely on).
     let mem_props = unsafe { instance.get_physical_device_memory_properties(physical) };
     let has_host_coh = mem_props.memory_types.iter().any(|mt| {
-        mt.property_flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
-            && mt.property_flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+        mt.property_flags
+            .contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+            && mt
+                .property_flags
+                .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
     });
     if !has_host_coh {
         let _ = unsafe {
@@ -250,7 +254,10 @@ impl VulkanDevice {
     /// matching `queue_wait_idle`), because host access to a `VkQueue` is
     /// externally synchronized.
     pub(crate) unsafe fn with_queue_lock(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.inner.queue_lock.lock().expect("vulkan queue lock poisoned")
+        self.inner
+            .queue_lock
+            .lock()
+            .expect("vulkan queue lock poisoned")
     }
 
     pub(crate) fn queue_family(&self) -> u32 {
@@ -266,8 +273,11 @@ impl VulkanDevice {
             .memory_types
             .iter()
             .position(|mt| {
-                mt.property_flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
-                    && mt.property_flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+                mt.property_flags
+                    .contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+                    && mt
+                        .property_flags
+                        .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
             })
             .unwrap_or(0) as u32
     }
@@ -328,12 +338,11 @@ impl VulkanDevice {
         let alloc_info = vk::MemoryAllocateInfo::default()
             .allocation_size(mem_req.size)
             .memory_type_index(mem_type);
-        let memory = unsafe { self.inner.device.allocate_memory(&alloc_info, None) }.map_err(
-            |e| {
+        let memory =
+            unsafe { self.inner.device.allocate_memory(&alloc_info, None) }.map_err(|e| {
                 let _ = unsafe { self.inner.device.destroy_buffer(buffer, None) };
                 Error::Msg(format!("vulkan allocate_memory failed: {e:?}"))
-            },
-        )?;
+            })?;
         unsafe { self.inner.device.bind_buffer_memory(buffer, memory, 0) }.map_err(|e| {
             let _ = unsafe { self.inner.device.destroy_buffer(buffer, None) };
             let _ = unsafe { self.inner.device.free_memory(memory, None) };
@@ -552,7 +561,11 @@ impl BackendStorage for VulkanStorage {
         {
             let dims = layout.shape().dims();
             let cols = dims[dims.len() - 1];
-            let rows = if dims.len() == 1 { 1 } else { dims[..dims.len() - 1].iter().product() };
+            let rows = if dims.len() == 1 {
+                1
+            } else {
+                dims[..dims.len() - 1].iter().product()
+            };
             let reduced_op = match op {
                 ReduceOp::Sum => Some(shaders::ReduceLastDimOp::Sum),
                 ReduceOp::Max => Some(shaders::ReduceLastDimOp::Max),
@@ -608,7 +621,12 @@ impl BackendStorage for VulkanStorage {
         self.device.storage_from_cpu_storage(&out)
     }
 
-    fn binary_impl<B: BinaryOpT>(&self, rhs: &Self, lhs_l: &Layout, rhs_l: &Layout) -> Result<Self> {
+    fn binary_impl<B: BinaryOpT>(
+        &self,
+        rhs: &Self,
+        lhs_l: &Layout,
+        rhs_l: &Layout,
+    ) -> Result<Self> {
         if shaders::native_enabled()
             && native_ok(lhs_l, self.numel)
             && native_ok(rhs_l, rhs.numel)
@@ -654,6 +672,21 @@ impl BackendStorage for VulkanStorage {
         kernel_l: &Layout,
         params: &crate::conv::ParamsConv1D,
     ) -> Result<Self> {
+        if shaders::native_enabled()
+            && self.dtype == DType::F32
+            && kernel.dtype == DType::F32
+            && native_ok(l, self.numel)          // contiguous, offset 0
+            && native_ok(kernel_l, kernel.numel)
+        // kernel contiguous too
+        {
+            match shaders::run_conv1d(&self.device, self, kernel, params) {
+                Ok(out) => {
+                    shaders::note_native_exec();
+                    return Ok(out);
+                }
+                Err(e) => shaders::log_native_fallback("conv1d", &e),
+            }
+        }
         let inp = self.to_cpu_storage()?;
         let kernel = kernel.to_cpu_storage()?;
         let out = inp.conv1d(l, &kernel, kernel_l, params)?;
@@ -667,6 +700,21 @@ impl BackendStorage for VulkanStorage {
         kernel_l: &Layout,
         params: &crate::conv::ParamsConvTranspose1D,
     ) -> Result<Self> {
+        if shaders::native_enabled()
+            && self.dtype == DType::F32
+            && kernel.dtype == DType::F32
+            && native_ok(l, self.numel)          // contiguous, offset 0
+            && native_ok(kernel_l, kernel.numel)
+        // kernel contiguous too
+        {
+            match shaders::run_convtranspose1d(&self.device, self, kernel, params) {
+                Ok(out) => {
+                    shaders::note_native_exec();
+                    return Ok(out);
+                }
+                Err(e) => shaders::log_native_fallback("convtranspose1d", &e),
+            }
+        }
         let inp = self.to_cpu_storage()?;
         let kernel = kernel.to_cpu_storage()?;
         let out = inp.conv_transpose1d(l, &kernel, kernel_l, params)?;
@@ -684,16 +732,17 @@ impl BackendStorage for VulkanStorage {
             && self.dtype == DType::F32
             && kernel.dtype == DType::F32
             && native_ok(l, self.numel)          // contiguous, offset 0
-            && native_ok(kernel_l, kernel.numel) // kernel contiguous too
-            {
-                match shaders::run_conv2d(&self.device, self, kernel, params){
-                    Ok(out) => {
-                        shaders::note_native_exec();
-                        return Ok(out);
-                    }
-                    Err(e) => shaders::log_native_fallback("conv3d", &e),
+            && native_ok(kernel_l, kernel.numel)
+        // kernel contiguous too
+        {
+            match shaders::run_conv2d(&self.device, self, kernel, params) {
+                Ok(out) => {
+                    shaders::note_native_exec();
+                    return Ok(out);
                 }
+                Err(e) => shaders::log_native_fallback("conv2d", &e),
             }
+        }
         let inp = self.to_cpu_storage()?;
         let kernel = kernel.to_cpu_storage()?;
         let out = inp.conv2d(l, &kernel, kernel_l, params)?;
@@ -711,17 +760,17 @@ impl BackendStorage for VulkanStorage {
             && self.dtype == DType::F32
             && kernel.dtype == DType::F32
             && native_ok(l, self.numel)          // contiguous, offset 0
-            && native_ok(kernel_l, kernel.numel) // kernel contiguous too
-            {
-                match shaders::run_conv_transpose2d(&self.device, self, kernel, params){
-                    Ok(out) => {
-                        shaders::note_native_exec();
-                        return Ok(out);
-                    }
-                    Err(out) => shaders::log_native_fallback("conv3d", &e),
+            && native_ok(kernel_l, kernel.numel)
+        // kernel contiguous too
+        {
+            match shaders::run_conv_transpose2d(&self.device, self, kernel, params) {
+                Ok(out) => {
+                    shaders::note_native_exec();
+                    return Ok(out);
                 }
-                
+                Err(out) => shaders::log_native_fallback("convtranspose2d", &e),
             }
+        }
         let inp = self.to_cpu_storage()?;
         let kernel = kernel.to_cpu_storage()?;
         let out = inp.conv_transpose2d(l, &kernel, kernel_l, params)?;
@@ -836,13 +885,25 @@ impl BackendStorage for VulkanStorage {
                     // rather than indexing the wrong matrix.
                     let bb = if rd >= 3 {
                         let inner = rstride[rd - 3];
-                        if inner == k * n { inner } else { 0 }
+                        if inner == k * n {
+                            inner
+                        } else {
+                            0
+                        }
                     } else {
                         0 // 2D RHS broadcast across all batch groups
                     };
                     let bo = m * n;
                     match shaders::run_matmul(
-                        &self.device, self, rhs, (batch, m, n, k), bsk, bsn, ba, bb, bo,
+                        &self.device,
+                        self,
+                        rhs,
+                        (batch, m, n, k),
+                        bsk,
+                        bsn,
+                        ba,
+                        bb,
+                        bo,
                     ) {
                         Ok(out) => {
                             shaders::note_native_exec();
@@ -953,7 +1014,9 @@ impl BackendDevice for VulkanDevice {
     }
 
     fn location(&self) -> crate::DeviceLocation {
-        crate::DeviceLocation::Vulkan { gpu_id: self.gpu_id }
+        crate::DeviceLocation::Vulkan {
+            gpu_id: self.gpu_id,
+        }
     }
 
     fn same_device(&self, other: &Self) -> bool {
@@ -1134,8 +1197,12 @@ mod tests {
         approx(&got_cpu.to_vec1::<f32>()?, &got_vk, 1e-3, "add");
 
         let (mm, _mk, mn, mk2) = (37usize, 64usize, 51usize, 64usize);
-        let a_v = (0..mm * mk2).map(|i| ((i % 7) as f32 - 3.0) * 0.5).collect::<Vec<f32>>();
-        let b_v = (0..mk2 * mn).map(|i| ((i % 11) as f32 - 5.0) * 0.25).collect::<Vec<f32>>();
+        let a_v = (0..mm * mk2)
+            .map(|i| ((i % 7) as f32 - 3.0) * 0.5)
+            .collect::<Vec<f32>>();
+        let b_v = (0..mk2 * mn)
+            .map(|i| ((i % 11) as f32 - 5.0) * 0.25)
+            .collect::<Vec<f32>>();
         let ac = Tensor::from_vec(a_v.clone(), (mm, mk2), &Device::Cpu)?;
         let bc = Tensor::from_vec(b_v.clone(), (mk2, mn), &Device::Cpu)?;
         let got_cpu = ac.matmul(&bc)?;
@@ -1157,8 +1224,12 @@ mod tests {
         // w_t is (n,k) contiguous -> a (k,n) non-contiguous transposed view.
         // Exercises the kernel's bsk/bsn stride path.
         let (m2, k2, n2) = (23usize, 48usize, 36usize);
-        let a2_v = (0..m2 * k2).map(|i| ((i % 5) as f32 - 2.0) * 0.4).collect::<Vec<f32>>();
-        let w_v = (0..n2 * k2).map(|i| ((i % 9) as f32 - 4.0) * 0.3).collect::<Vec<f32>>(); // (n,k) row-major
+        let a2_v = (0..m2 * k2)
+            .map(|i| ((i % 5) as f32 - 2.0) * 0.4)
+            .collect::<Vec<f32>>();
+        let w_v = (0..n2 * k2)
+            .map(|i| ((i % 9) as f32 - 4.0) * 0.3)
+            .collect::<Vec<f32>>(); // (n,k) row-major
         let ac2 = Tensor::from_vec(a2_v.clone(), (m2, k2), &Device::Cpu)?;
         let wc = Tensor::from_vec(w_v.clone(), (n2, k2), &Device::Cpu)?.t()?; // (k,n) transposed view
         let got_cpu2 = ac2.matmul(&wc)?;
@@ -1178,8 +1249,12 @@ mod tests {
 
         // Batched matmul (batch>1): a (8,37,64) @ b (8,64,51).
         let (bsz, m3, k3, n3) = (8usize, 37usize, 64usize, 51usize);
-        let a3_v = (0..bsz * m3 * k3).map(|i| ((i % 6) as f32 - 3.0) * 0.5).collect::<Vec<f32>>();
-        let b3_v = (0..bsz * k3 * n3).map(|i| ((i % 10) as f32 - 5.0) * 0.25).collect::<Vec<f32>>();
+        let a3_v = (0..bsz * m3 * k3)
+            .map(|i| ((i % 6) as f32 - 3.0) * 0.5)
+            .collect::<Vec<f32>>();
+        let b3_v = (0..bsz * k3 * n3)
+            .map(|i| ((i % 10) as f32 - 5.0) * 0.25)
+            .collect::<Vec<f32>>();
         let a3c = Tensor::from_vec(a3_v.clone(), (bsz, m3, k3), &Device::Cpu)?;
         let b3c = Tensor::from_vec(b3_v.clone(), (bsz, k3, n3), &Device::Cpu)?;
         let got_cpu3 = a3c.matmul(&b3c)?;
@@ -1198,8 +1273,12 @@ mod tests {
         );
 
         // Rank-4 batched matmul (Devin): lhs [1,8,m,k] @ rhs [1,8,k,n].
-        let a4_v = (0..1 * 8 * 64 * 512).map(|i| ((i % 7) as f32 - 3.0) * 0.5).collect::<Vec<f32>>();
-        let b4_v = (0..1 * 8 * 512 * 51).map(|i| ((i % 11) as f32 - 5.0) * 0.25).collect::<Vec<f32>>();
+        let a4_v = (0..1 * 8 * 64 * 512)
+            .map(|i| ((i % 7) as f32 - 3.0) * 0.5)
+            .collect::<Vec<f32>>();
+        let b4_v = (0..1 * 8 * 512 * 51)
+            .map(|i| ((i % 11) as f32 - 5.0) * 0.25)
+            .collect::<Vec<f32>>();
         let a4c = Tensor::from_vec(a4_v.clone(), (1, 8, 64, 512), &Device::Cpu)?;
         let b4c = Tensor::from_vec(b4_v.clone(), (1, 8, 512, 51), &Device::Cpu)?;
         let got_cpu4 = a4c.matmul(&b4c)?;
@@ -1218,8 +1297,12 @@ mod tests {
         );
 
         // Rank-4 with two non-unit batch axes: [2,3,m,k] @ [2,3,k,n].
-        let a5_v = (0..2 * 3 * 16 * 24).map(|i| ((i % 9) as f32 - 4.0) * 0.3).collect::<Vec<f32>>();
-        let b5_v = (0..2 * 3 * 24 * 20).map(|i| ((i % 13) as f32 - 6.0) * 0.2).collect::<Vec<f32>>();
+        let a5_v = (0..2 * 3 * 16 * 24)
+            .map(|i| ((i % 9) as f32 - 4.0) * 0.3)
+            .collect::<Vec<f32>>();
+        let b5_v = (0..2 * 3 * 24 * 20)
+            .map(|i| ((i % 13) as f32 - 6.0) * 0.2)
+            .collect::<Vec<f32>>();
         let a5c = Tensor::from_vec(a5_v.clone(), (2, 3, 16, 24), &Device::Cpu)?;
         let b5c = Tensor::from_vec(b5_v.clone(), (2, 3, 24, 20), &Device::Cpu)?;
         let got_cpu5 = a5c.matmul(&b5c)?;
@@ -1239,14 +1322,24 @@ mod tests {
 
         // Last-dim reduction (softmax/RMSNorm primitive): sum and max over rows.
         let (rr, cc) = (128usize, 64usize);
-        let r_v = (0..rr * cc).map(|i| ((i % 17) as f32 - 8.0) * 0.5).collect::<Vec<f32>>();
+        let r_v = (0..rr * cc)
+            .map(|i| ((i % 17) as f32 - 8.0) * 0.5)
+            .collect::<Vec<f32>>();
         let redux_base = shaders::native_exec_count();
         let rc = Tensor::from_vec(r_v.clone(), (rr, cc), &Device::Cpu)?;
         let got_sum_cpu = rc.sum(1)?;
         let got_max_cpu = rc.max(1)?;
         let ro = Tensor::from_vec(r_v, (rr, cc), &dev)?;
-        let got_sum_vk = ro.sum(1)?.to_device(&Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
-        let got_max_vk = ro.max(1)?.to_device(&Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
+        let got_sum_vk = ro
+            .sum(1)?
+            .to_device(&Device::Cpu)?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        let got_max_vk = ro
+            .max(1)?
+            .to_device(&Device::Cpu)?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
         approx(
             &got_sum_cpu.flatten_all()?.to_vec1::<f32>()?,
             &got_sum_vk,

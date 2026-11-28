@@ -193,7 +193,7 @@ layout(set = 0, binding = 2) buffer OutBuf         { float outp[]; };
 layout(push_constant) uniform PC {
     uint B; uint L_in; uint C_IN;
     uint C_OUT; uint K_SIZE;
-    uint PADDING; uint PADDING; uint DILATION;
+    uint PADDING; uint STRIDE; uint DILATION;
 } pc;
 void main() {
     uint i = gl_GlobalInvocationID.x;
@@ -230,7 +230,7 @@ layout(set = 0, binding = 2) buffer OutBuf         { float outp[]; };
 layout(push_constant) uniform PC {
     uint B; uint L_in; uint C_IN;
     uint C_OUT; uint K_SIZE;
-    uint PADDING; uint PADDING; uint DILATION;
+    uint PADDING; uint STRIDE; uint DILATION;
 } pc;
 void main() {
     uint i = gl_GlobalInvocationID.x;
@@ -887,6 +887,70 @@ pub fn run_matmul(
         &push,
     )?;
     Ok(out)
+}
+
+pub fn run_conv1d(
+    dev: &VulkanDevice,
+    inp: &VulkanStorage,
+    ker: &VulkanStorage,
+    p: &crate::conv::ParamsConv1d,
+) -> Result<VulkanStorage> {
+    let total = p.b_size * out_h * out_w;
+    let out = unsafe { dev.alloc_buffer(total * 4, crate::DType::F32, total) }?;
+    if total == 0 {
+        return Ok(out);
+    }
+
+    let spirv = glsl_to_spriv(GLSL_CONV1D, "main")?;
+    let d = Dispatch::new(dev, &spirv, 3, 48)?;
+    let push = [
+        p.b_size, p.l_in, p.c_in, p.c_in, p.k_size, p.padding, p.stride, p.dilation,
+    ]
+    .iter()
+    .flat_map(|v| (*v as u32).to_le_bytes())
+    .collect::<Vec<u8>>();
+
+    let groups = ((total as u32) + ELEM_WORKGROUP - 1) / ELEM_WORKGROUP;
+    d.run(
+        dev,
+        &[inp.buffer, ker.buffer, out.buffer],
+        (256, 1, 1),
+        (groups, 1, 1),
+        &push,
+    )?;
+    Ok(out);
+}
+
+pub fn run_convtranspose1d(
+    dev: &VulkanDevice,
+    inp: &VulkanStorage,
+    ker: &VulkanStorage,
+    p: &crate::conv::ParamsConvTranspose1D,
+) -> Result<VulkanStorage> {
+    let total = p.b_size * out_h * out_w;
+    let out = unsafe { dev.alloc_buffer(total * 4, crate::DType::F32, total) }?;
+    if total == 0 {
+        return Ok(out);
+    }
+
+    let spirv = glsl_to_spriv(GLSL_CONVTRANSPOSE1D, "main")?;
+    let d = Dispatch::new(dev, &spirv, 3, 48)?;
+    let push = [
+        p.b_size, p.l_in, p.c_in, p.c_in, p.k_size, p.padding, p.stride, p.dilation,
+    ]
+    .iter()
+    .flat_map(|v| (*v as u32).to_le_bytes())
+    .collect::<Vec<u8>>();
+
+    let groups = ((total as u32) + ELEM_WORKGROUP - 1) / ELEM_WORKGROUP;
+    d.run(
+        dev,
+        &[inp.buffer, ker.buffer, out.buffer],
+        (256, 1, 1),
+        (groups, 1, 1),
+        &push,
+    )?;
+    Ok(out);
 }
 
 pub fn run_conv2d(
