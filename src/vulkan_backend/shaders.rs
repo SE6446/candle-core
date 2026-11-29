@@ -23,7 +23,7 @@ static NATIVE_EXEC: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 fn env_flag() -> bool {
     std::env::var("JOSHUA_VULKAN_NATIVE")
         .map(|v| v == "1")
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 /// Whether native Vulkan kernels are enabled (`JOSHUA_VULKAN_NATIVE=1`).
@@ -192,18 +192,18 @@ layout(set = 0, binding = 1) readonly buffer KBuff { float ker[]; };
 layout(set = 0, binding = 2) buffer OutBuf         { float outp[]; };
 layout(push_constant) uniform PC {
     uint B; uint L_in; uint C_IN;
-    uint C_OUT; uint K_SIZE;
+    uint L_OUT; uint K_SIZE;
     uint PADDING; uint STRIDE; uint DILATION;
 } pc;
 void main() {
     uint i = gl_GlobalInvocationID.x;
     uint L = (pc.L_in + 2u * pc.PADDING - pc.DILATION * (pc.K_SIZE - 1u)-1u)/pc.STRIDE + 1u;
-    uint total = pc.B * pc.C_OUT;
+    uint total = pc.B * pc.L_OUT;
     if (i >= total) return;
 
-    uint oc = i % pc.C_OUT;
-    uint ol = (idx / pc.C_OUT) % L;
-    uint b  = idx/(pc.C_OUT * L);
+    uint oc = i % pc.L_OUT;
+    uint ol = (i / pc.L_OUT) % L;
+    uint b  = i/(pc.L_OUT * L);
 
     float acc = 0.0;
     for (uint c_in = 0u; c_in < pc.C_IN; ++c_in) {
@@ -229,18 +229,18 @@ layout(set = 0, binding = 1) readonly buffer KBuff { float ker[]; };
 layout(set = 0, binding = 2) buffer OutBuf         { float outp[]; };
 layout(push_constant) uniform PC {
     uint B; uint L_in; uint C_IN;
-    uint C_OUT; uint K_SIZE;
+    uint L_OUT; uint K_SIZE;
     uint PADDING; uint STRIDE; uint DILATION;
 } pc;
 void main() {
     uint i = gl_GlobalInvocationID.x;
     uint L = (pc.L_in + 2u * pc.PADDING - pc.DILATION * (pc.K_SIZE - 1u)-1u)/pc.STRIDE + 1u;
-    uint total = pc.B * pc.C_OUT;
+    uint total = pc.B * pc.L_OUT;
     if (i >= total) return;
 
-    uint oc = i % pc.C_OUT;
-    uint ol = (i / pc.C_OUT) % L;
-    uint b  = i/(pc.C_OUT * L);
+    uint oc = i % pc.L_OUT;
+    uint ol = (i / pc.L_OUT) % L;
+    uint b  = i/(pc.L_OUT * L);
 
     float acc = 0.0;
     for (uint c_in = 0u; c_in < pc.C_IN; ++c_in) {
@@ -254,7 +254,7 @@ void main() {
             acc += x * w;
         }
     }
-    outp[i] = acc
+    outp[i] = acc;
 }
 "#;
 
@@ -342,7 +342,7 @@ void main() {
             for (uint kw = 0u; kw < pc.K_W; kw ++){
                 int num = int(ow) + int(pc.PADDING) - int(kw * pc.DILATION);
                 if (num < 0 || num % int(pc.STRIDE) != 0) continue;
-                uint iw = uint(num) / pc.STRIDE
+                uint iw = uint(num) / pc.STRIDE;
                 if (iw >= pc.W) continue;
                 float v = inp[((b * pc.C_IN + ic) * pc.H + uint(ih)) * pc.W + uint(iw)];
                 float k = ker[((oc * pc.C_IN + ic) * pc.K_H + kh) * pc.K_W + kw];
@@ -905,7 +905,7 @@ pub fn run_conv1d(
     let spirv = glsl_to_spirv(GLSL_CONV1D, "main")?;
     let d = Dispatch::new(dev, &spirv, 3, 48)?;
     let push = [
-        p.b_size, p.l_in, p.c_in, p.c_in, p.k_size, p.padding, p.stride, p.dilation,
+        p.b_size, p.l_in, p.c_in, l_out, p.k_size, p.padding, p.stride, p.dilation,
     ]
     .iter()
     .flat_map(|v| (*v as u32).to_le_bytes())
@@ -938,7 +938,7 @@ pub fn run_convtranspose1d(
     let spirv = glsl_to_spirv(GLSL_CONVTRANSPOSE1D, "main")?;
     let d = Dispatch::new(dev, &spirv, 3, 48)?;
     let push = [
-        p.b_size, p.l_in, p.c_in, p.c_in, p.k_size, p.padding, p.stride, p.dilation,
+        p.b_size, p.l_in, p.c_in, l_out, p.k_size, p.padding, p.stride, p.dilation,
     ]
     .iter()
     .flat_map(|v| (*v as u32).to_le_bytes())
