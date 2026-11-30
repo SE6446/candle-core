@@ -13,7 +13,7 @@ pub(crate) mod unary;
 pub(crate) mod vec_dot;
 pub(crate) mod where_cond;
 
-use candle_core::{Device, Result};
+use candle_core::{backend::BackendDevice, Device, Result};
 
 pub(crate) trait BenchDevice {
     fn sync(&self) -> Result<()>;
@@ -40,6 +40,18 @@ impl BenchDevice for Device {
                 #[cfg(not(feature = "metal"))]
                 panic!("Metal device without metal feature enabled: {device:?}")
             }
+            Device::Vulkan(device) => {
+                #[cfg(feature = "vulkan")]
+                {
+                    use candle_core::backend::BackendDevice;
+                    return Ok(device.synchronize()?);
+                }
+                #[cfg(not(feature = "vulkan"))]
+                panic!("Vulkan device without vulkan feature enabled {device:?}")
+            }
+            Device::OpenCl(device) => {
+                panic!("OpenCL not supported {device:?}")
+            }
         }
     }
 
@@ -57,6 +69,8 @@ impl BenchDevice for Device {
             }
             Device::Cuda(_) => format!("cuda_{}", name.into()),
             Device::Metal(_) => format!("metal_{}", name.into()),
+            Device::Vulkan(_) => format!("vulkan_{}", name.into()),
+            Device::OpenCl(_) => format!("opencl_{}", name.into()),
         }
     }
 }
